@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -93,4 +94,61 @@ func TestReadyWaitHistogramRecordsReserveLatency(t *testing.T) {
 	// The job sat ready for >=150ms, so buckets below 0.1s must still be 0.
 	assertBucket(t, out, "0.05", 0)
 	assertBucket(t, out, "+Inf", 1)
+}
+
+// TestCmdCountersCoverGlobalStats guards against a new Cmd* counter being
+// added to GlobalStats but forgotten in cmdCounters, which would silently
+// leave it out of beanstalkd_commands_total. Every Cmd* field gets a
+// distinct value, and each must show up exactly once, under the label
+// derived from its field name (CmdPutAt -> "put_at").
+func TestCmdCountersCoverGlobalStats(t *testing.T) {
+	var gs GlobalStats
+	v := reflect.ValueOf(&gs).Elem()
+	want := map[uint64]string{} // value -> expected command label
+	for i := 0; i < v.NumField(); i++ {
+		name := v.Type().Field(i).Name
+		if !strings.HasPrefix(name, "Cmd") {
+			continue
+		}
+		val := uint64(i + 1)
+		v.Field(i).SetUint(val)
+		want[val] = snakeCase(strings.TrimPrefix(name, "Cmd"))
+	}
+
+	got := cmdCounters(gs)
+	seen := map[string]bool{}
+	for _, c := range got {
+		if seen[c.name] {
+			t.Errorf("command %q listed more than once", c.name)
+		}
+		seen[c.name] = true
+		label, ok := want[c.value]
+		if !ok {
+			t.Errorf("command %q does not read a distinct Cmd* field (value %d)", c.name, c.value)
+			continue
+		}
+		if c.name != label {
+			t.Errorf("command label %q reads the field for %q", c.name, label)
+		}
+		delete(want, c.value)
+	}
+	for _, label := range want {
+		t.Errorf("GlobalStats counter for %q is missing from cmdCounters", label)
+	}
+}
+
+// snakeCase turns a Go identifier like "ReserveWithTimeout" into
+// "reserve_with_timeout".
+func snakeCase(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 {
+				b.WriteByte('_')
+			}
+			r += 'a' - 'A'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
