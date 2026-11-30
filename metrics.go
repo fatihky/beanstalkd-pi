@@ -240,6 +240,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	snap := s.snapshotStats()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	writeMetrics(w, snap)
+	writeRuntimeMetrics(w)
 }
 
 // handleHealthz is a cheap liveness probe for orchestrators. It does not

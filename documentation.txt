@@ -395,6 +395,18 @@ itself. beanstalkd-pi additionally starts a plain net/http server
    Derived from the same counters as the "stats" command but reshaped for
    scraping instead of YAML-over-TCP.
 
+   Go runtime metrics follow (metrics_runtime.go), using
+   prometheus/client_golang's Go collector names so stock Go runtime
+   dashboards work: go_goroutines, go_threads, go_sched_gomaxprocs_threads,
+   go_info{version=...}, go_memstats_{sys,heap_alloc,stack_inuse,
+   next_gc}_bytes, go_memstats_heap_objects,
+   go_memstats_{alloc_bytes,mallocs,frees}_total, go_gc_cycles_total,
+   go_gc_gogc_percent, go_gc_gomemlimit_bytes,
+   go_memstats_last_gc_time_seconds, and the go_gc_duration_seconds
+   pause summary. They are read from runtime/metrics and
+   debug.ReadGCStats rather than runtime.ReadMemStats, so a scrape never
+   stops the world, and they don't take Server.mu.
+
  - GET /healthz — trivial liveness probe; does not take the server lock,
    so it stays responsive under contention on the main event loop.
 

@@ -2,6 +2,8 @@ package main
 
 import (
 	"reflect"
+	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,4 +153,45 @@ func snakeCase(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// TestRuntimeMetricsRendered checks that every runtime/metrics source
+// in runtimeMetrics exists in this Go version (an unknown name reads as
+// KindBad and would be silently dropped from /metrics), and that the
+// rendered output carries each series plus the hand-built ones.
+func TestRuntimeMetricsRendered(t *testing.T) {
+	supported := map[string]bool{}
+	for _, d := range metrics.All() {
+		supported[d.Name] = true
+	}
+	seen := map[string]bool{}
+	for _, m := range runtimeMetrics {
+		if !supported[m.source] {
+			t.Errorf("runtime/metrics has no %q (for %s)", m.source, m.name)
+		}
+		if seen[m.name] {
+			t.Errorf("metric %s listed more than once", m.name)
+		}
+		seen[m.name] = true
+	}
+
+	var sb strings.Builder
+	writeRuntimeMetrics(&sb)
+	out := sb.String()
+
+	names := []string{"go_threads", "go_info", "go_gc_duration_seconds", "go_memstats_last_gc_time_seconds"}
+	for _, m := range runtimeMetrics {
+		names = append(names, m.name)
+	}
+	for _, name := range names {
+		if !strings.Contains(out, "# TYPE "+name+" ") {
+			t.Errorf("missing # TYPE line for %s", name)
+		}
+	}
+	if !strings.Contains(out, `go_info{version="`+runtime.Version()+`"} 1`) {
+		t.Errorf("missing go_info series:\n%s", out)
+	}
+	if !strings.Contains(out, `go_gc_duration_seconds{quantile="0.5"} `) {
+		t.Errorf("missing go_gc_duration_seconds quantile series:\n%s", out)
+	}
 }
