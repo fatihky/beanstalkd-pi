@@ -9,16 +9,29 @@ name: release
 # darwin job below then attaches native macOS beanstalkd-pi builds to that
 # same release — see its comment for why that can't be done from the
 # goreleaser job's Linux runner.
+#
+# The workflow can also be run by hand (workflow_dispatch) to attach the
+# darwin archives to an *existing* release, e.g. after the darwin job
+# failed or was skipped on the tag run. That only runs the darwin job,
+# against the tag given as input; it never re-runs GoReleaser, so it can't
+# rewrite an already-published release.
 on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the darwin archives to (e.g. v0.2.3)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   goreleaser:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -47,10 +60,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   darwin:
+    if: github.event_name == 'workflow_dispatch' || needs.goreleaser.result == 'success'
     needs: goreleaser
-    runs-on: macos-14
+    runs-on: macos-15
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
+      # On a tag push, build the tagged commit. On a manual dispatch, build
+      # the commit the given tag points at (it may be older than master —
+      # that's the point: backfilling a release that already exists).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ env.RELEASE_TAG }}
 
       - uses: actions/setup-go@v7
         with:
@@ -71,13 +93,19 @@ jobs:
       # either arch), and the resulting archives are attached to the
       # release goreleaser already created, with checksums.txt amended to
       # match.
+      #
+      # Runner image: macos-15 (arm64). macos-14 was retired by GitHub on
+      # 2026-11-02; jobs targeting it now fail immediately with "The
+      # configuration 'macos-14-arm64-us-default' is not supported". Use a
+      # pinned image label, never macos-latest, so a future retirement is
+      # a visible CI failure rather than a silently different toolchain.
       - name: Build darwin archives
         env:
           CGO_ENABLED: 1
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          commit="${GITHUB_SHA}"
+          version="${RELEASE_TAG#v}"
+          commit="$(git rev-parse HEAD)"
           date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           ldflags="-s -w -X main.version=${version} -X main.commit=${commit} -X main.date=${date}"
           mkdir -p dist
@@ -96,9 +124,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          gh release download "$tag" -p checksums.txt -O dist/checksums.txt --clobber
+          # Replace any darwin lines already in checksums.txt so a re-run
+          # (or a backfill over a partial release) can't duplicate them.
+          gh release download "$RELEASE_TAG" -p checksums.txt -O dist/checksums.txt --clobber
+          grep -vE '  beanstalkd-pi_[^ ]*_darwin_[^ ]*\.tar\.gz$' dist/checksums.txt > dist/checksums.tmp || true
           for f in dist/beanstalkd-pi_${VERSION}_darwin_*.tar.gz; do
-            shasum -a 256 "$f" | awk -v name="$(basename "$f")" '{print $1"  "name}' >> dist/checksums.txt
+            shasum -a 256 "$f" | awk -v name="$(basename "$f")" '{print $1"  "name}' >> dist/checksums.tmp
           done
-          gh release upload "$tag" dist/beanstalkd-pi_${VERSION}_darwin_*.tar.gz dist/checksums.txt --clobber
+          mv dist/checksums.tmp dist/checksums.txt
+          gh release upload "$RELEASE_TAG" dist/beanstalkd-pi_${VERSION}_darwin_*.tar.gz dist/checksums.txt --clobber

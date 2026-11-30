@@ -475,13 +475,29 @@ darwin/amd64 via `zig cc -target x86_64-macos` fails with "unable to find
 dynamic system library 'resolv'"). GoReleaser's own answer to
 multi-runner cgo builds — the split/merge feature, building each OS on
 its native runner and merging into one release — is Pro-only. So the
-darwin job in release.yml runs on an actual `macos-14` runner and builds
+darwin job in release.yml runs on an actual `macos-15` runner and builds
 outside GoReleaser entirely with a plain `go build`: Xcode's clang
 natively cross-compiles between amd64 and arm64 macOS targets (no extra
 toolchain needed for either arch, unlike Linux), and the job then uses
 `gh release upload` to attach the resulting archives to the release the
 goreleaser job already published, appending their checksums to the
-downloaded checksums.txt before re-uploading it.
+downloaded checksums.txt before re-uploading it. Pinned image labels
+only, never `macos-latest`: GitHub retires macOS images (macos-14 was
+retired on 2026-11-02, and jobs still targeting it fail instantly with
+"The configuration 'macos-14-arm64-us-default' is not supported"), and a
+pinned label turns the next retirement into a visible CI failure instead
+of a silently different toolchain.
+
+If the darwin job fails (or is skipped) on a tag run, the release is
+still fully usable — it just lacks the darwin archives. Fix the job, then
+backfill by hand: run the same workflow with workflow_dispatch and the
+tag as input (Actions → release → Run workflow → tag: v1.2.3). That
+dispatch runs only the darwin job, against the commit the tag points at,
+and attaches the archives (and replaces any stale darwin lines in
+checksums.txt) to the release that already exists. It never re-runs
+GoReleaser, so it can't rewrite a published release, and no tag is moved.
+Check the run's annotations if a job is cancelled within seconds with no
+steps at all — that names a retired runner image.
 
 There's also a plain CI workflow, .github/workflows/ci.yml (go build/vet/
 test on every push to master and every pull request), unrelated to
